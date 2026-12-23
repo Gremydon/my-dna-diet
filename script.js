@@ -784,115 +784,152 @@ function showScanUnableToAssess(reason) {
   renderUnableToAssess(document.getElementById('scanStatus'), reason);
 }
 
-function readableOcrText(data) {
-  if (!data || typeof data.text !== 'string' || !hasAssessmentText(data.text) ||
-      !Number.isFinite(data.confidence) || data.confidence < MIN_OCR_CONFIDENCE || data.confidence > 100) {
-    throw new Error('The label could not be read reliably. Text recognition was empty or uncertain.');
-  }
-  return data.text;
-}
-
-// ===== SCAN PROCESSING FLOW =====
+let scanGeneration = 0;
 let processingScan = false;
 
-async function onProcessScanClick(evt) {
-  evt?.preventDefault?.();
-  if (processingScan) return;
-  processingScan = true;
-
-  const modal = document.getElementById("scannerModule");               // your modal wrapper
-  const processBtn = document.getElementById("processPhoto");          // the green button
-  const spinner = document.getElementById("scanSpinner");              // spinner element
-  const fileInput = document.getElementById("fileInput");              // <input type="file">
-  const cameraCanvas = document.getElementById("canvas");              // canvas where camera frame is drawn
-
-  modal?.classList.add("processing");
-  show(spinner);
-
+function cancelLabelScan() {
+  scanGeneration++;
+  isProcessing = processingScan = false;
+  document.getElementById('scanStatus').replaceChildren();
   const results = document.getElementById('scanResults');
-  if (results) results.textContent = 'Processing label…';
-  try {
-    const profileIssue = assessmentIssue(['pending']);
-    if (profileIssue) throw new Error(profileIssue);
-    // 1) Get image: prefer canvas frame; fallback to file upload input
-    let imageBitmapOrBlob = null;
-    if (cameraCanvas && cameraCanvas.width > 0) {
-      imageBitmapOrBlob = cameraCanvas.toDataURL("image/png");
-    } else if (fileInput?.files?.[0]) {
-      imageBitmapOrBlob = fileInput.files[0];
-    } else {
-      throw new Error("No image available. Retake or choose a file.");
-    }
-
-    // Capture profile identity before asynchronous OCR.
-    const scanProfile = currentPet;
-    // 2) OCR
-    const rawText = await ocrExtract(imageBitmapOrBlob);  // <-- your Tesseract.js wrapper
-    if (currentPet !== scanProfile) throw new Error("Profile changed. Scan again for the selected profile.");
-    if (typeof rawText !== 'string' || !hasAssessmentText(rawText)) {
-      throw new Error('No readable ingredient text was found.');
-    }
-
-    // 3) Normalize → ingredients
-    const ingredients = parseIngredients(rawText);        // split, lowercase, strip punctuation, etc.
-
-    // 4) Cross-check against the selected profile only
-    const intolLower = getActiveIntoleranceStringsForMatching();
-    const issue = assessmentIssue(ingredients, intolLower);
-    if (issue) throw new Error(issue);
-
-    const matches = ingredients.filter(it => ingredientTokenMatchesIntolerances(it, intolLower));
-
-    // 5) Render results in UI (both list + counts), re-use your existing functions if you have them
-    renderScanResults({ ingredients, matches, rawText }); // implement to update the UI
-
-    // 6) Close scanner cleanly + jump to results section
-    closeScanModal();
-    toast(`Found ${matches.length} intolerance(s) in this food.`);
-    scrollToId("scanResults");          // scroll to results section
-    // optional: briefly highlight results
-    const res = document.getElementById("scanResults");
-    if (res) { res.classList.add("pulse"); setTimeout(()=>res.classList.remove("pulse"), 1500); }
-
-  } catch (err) {
-    showScanUnableToAssess(err.message || 'The label could not be processed.');
-  } finally {
-    hide(spinner);
-    modal?.classList.remove("processing");
-    processingScan = false;
+  if (results?.dataset.pending) {
+    results.replaceChildren();
+    delete results.dataset.pending;
   }
 }
 
-// OCR extraction wrapper
-async function ocrExtract(imageData) {
+function onProcessScanClick(event) {
+  event?.preventDefault();
+  const canvas = document.getElementById('canvas');
+  return processImage(canvas.width ? canvas : document.getElementById('fileInput').files[0]);
+}
+
+async function ocrExtract(source, generation) {
+  let bitmap;
+  let enhanced;
   try {
-    const { data } = await Tesseract.recognize(imageData, 'eng', {
-      logger: m => {
-        if (m.status === 'recognizing text') {
-          const statusDiv = document.getElementById("scanStatus");
-          if (statusDiv) {
-            statusDiv.innerHTML = `<div style="color: #4b0082; font-weight: bold;">🔄 Processing... ${Math.round(m.progress * 100)}%</div>`;
-          }
+    if (source instanceof Blob) bitmap = await createImageBitmap(source);
+    enhanced = enhanceImageForOCR(bitmap || source);
+  } catch {
+    throw new Error('This image could not be opened. Try a JPEG or PNG, or type the label below.');
+  } finally {
+    bitmap?.close();
+  }
+  const base = new URL('vendor/ocr/', document.baseURI).href;
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(reject, 60000);
+    });
+    const result = await Promise.race([Tesseract.recognize(enhanced, 'eng', {
+      workerPath: base + 'worker.min.js',
+      workerBlobURL: false,
+      corePath: base + 'tesseract-core-lstm.wasm.js',
+      langPath: base.slice(0, -1),
+      logger(message) {
+        if (generation === scanGeneration && isProcessing && message.status === 'recognizing text') {
+          document.getElementById('scanStatus').textContent =
+            'Reading label… ' + Math.round(message.progress * 100) + '%';
         }
       }
-    });
-    return readableOcrText(data);
-  } catch (error) {
-    throw new Error('The label could not be read reliably. Retake the photo with better lighting and focus, or enter ingredients manually.');
+    }), timeout]);
+    if (typeof result?.data?.text !== 'string') throw new Error();
+    return result.data;
+  } catch {
+    throw new Error('The text reader failed or timed out. Check your connection and retry, or type the label below.');
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-// Parse ingredients from OCR text
-function parseIngredients(rawText) {
-  if (!rawText || typeof rawText !== 'string') return [];
-  
-  return rawText
-    .toLowerCase()
-    .split(/[\n,;:()\[\]]+/) // Split on common separators
+async function processImage(source) {
+  if (isProcessing) return;
+  cancelLabelScan();
+  const generation = scanGeneration;
+  const profile = currentPet;
+  const issue = assessmentIssue(['pending']);
+  if (issue || !source) return showScanUnableToAssess(issue || 'No image available. Retake or choose a file.');
+  const results = document.getElementById('scanResults');
+  const status = document.getElementById('scanStatus');
+  results.dataset.pending = 'true';
+  results.textContent = status.textContent = 'Reading label…';
+  isProcessing = processingScan = true;
+  let data, problem;
+  try {
+    data = await ocrExtract(source, generation);
+    if (!hasAssessmentText(data.text)) {
+      problem = 'No readable words found. Fill the frame with the ingredients and avoid glare.';
+    } else if (!Number.isFinite(data.confidence) || data.confidence < MIN_OCR_CONFIDENCE ||
+               data.confidence > 100 || !parseIngredients(data.text).length) {
+      problem = 'Uncertain reading. Correct the draft or type the complete label before checking.';
+    }
+  } catch (error) {
+    problem = error.message;
+  } finally {
+    if (generation === scanGeneration) isProcessing = processingScan = false;
+  }
+  if (generation !== scanGeneration) return;
+  delete results.dataset.pending;
+  if (profile !== currentPet) return showScanUnableToAssess('Profile changed. Scan again.');
+  if (problem) {
+    renderUnableToAssess(results, problem, 'Review the package before checking for conflicts.');
+    appendScanResultsActions(results);
+  } else {
+    results.replaceChildren();
+  }
+  reviewLabel(data?.text || '', problem, generation, profile);
+}
+
+function reviewLabel(draft, problem, generation, profile) {
+  const status = document.getElementById('scanStatus');
+  status.innerHTML = `
+    <div class="label-review">
+      <div class="label-notice"></div>
+      <label for="labelDraft"><strong>Review ingredients</strong></label>
+      <p>Compare with the package. Include sub-ingredients and allergen warnings. Remove nutrition facts.</p>
+      <textarea id="labelDraft" rows="6" placeholder="Type or paste the complete list"></textarea>
+      <label><input type="checkbox" id="labelVerified"> I checked every ingredient and warning against the package.</label>
+      <p role="alert"></p>
+      <button type="button" id="checkLabel" disabled>Check for conflicts</button>
+    </div>`;
+  if (problem) renderUnableToAssess(status.querySelector('.label-notice'), problem,
+    'You can also choose another image.');
+  const field = status.querySelector('textarea');
+  const verified = status.querySelector('input');
+  const submit = status.querySelector('button');
+  const warning = status.querySelector('[role=alert]');
+  field.value = draft;
+  function validate() {
+    const text = field.value.trim();
+    const ingredients = parseIngredients(text);
+    let issue = assessmentIssue(ingredients);
+    if (currentPet !== profile) issue = 'Profile changed. Scan again.';
+    else if (problem && text === draft.trim()) issue = 'Enter or correct the complete list to continue.';
+    else if (ingredients.length > 50) issue = 'Over the 50-ingredient limit. No result was calculated.';
+    else if (/[�]|\.{3}|…|[,;:(]$/.test(text)) issue = 'Check for missing or cut-off ingredients.';
+    warning.textContent = issue || '';
+    submit.disabled = !!issue || !verified.checked;
+    return ingredients;
+  }
+  field.oninput = () => { verified.checked = false; validate(); };
+  verified.onchange = validate;
+  submit.onclick = () => {
+    const ingredients = validate();
+    if (submit.disabled || generation !== scanGeneration) return;
+    const list = getActiveIntoleranceStringsForMatching();
+    const matches = ingredients.filter(item => ingredientTokenMatchesIntolerances(item, list));
+    renderScanResults({ ingredients, matches, rawText: field.value });
+    closeScanModal();
+    scrollToId('scanResults');
+  };
+  status.scrollIntoView({ block: 'nearest' });
+}
+
+function parseIngredients(text) {
+  // Preserve compound names, accented letters and numbered additives.
+  return text.toLowerCase().split(/[,;:()\[\]\n]+/)
     .map(item => item.trim())
-    .filter(item => item.length > 2) // Remove very short items
-    .filter(item => /^[a-z\s]+$/.test(item)) // Only letters and spaces
-    .filter(item => !['the', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by'].includes(item)); // Remove common words
+    .filter(item => item && !/^(ingredients?|and|or|the|for|contains)$/.test(item));
 }
 
 // Render scan results
@@ -2277,7 +2314,7 @@ function getUniqueIntolerances(petName) {
 let videoStream = null;
 let currentFacingMode = "environment"; // 'environment' for rear, 'user' for front
 let isProcessing = false;
-let capturedImageBlob = null; // Store captured image for preview
+
 
 // Scanner Modal Management
 let scannerListenersBound = false;
@@ -2347,6 +2384,7 @@ function setupScannerEventListeners() {
 }
 
 function resetScannerUI() {
+  cancelLabelScan();
   document.getElementById("scanStatus").innerHTML = "";
   document.getElementById("capturePhoto").style.display = "none";
   document.getElementById("retakePhoto").style.display = "none";
@@ -2362,6 +2400,7 @@ function resetScannerUI() {
   }
   const preview = document.getElementById("photoPreview");
   if (preview) {
+    if (preview.src.startsWith('blob:')) URL.revokeObjectURL(preview.src);
     preview.removeAttribute("src");
     preview.style.display = "none";
   }
@@ -2369,13 +2408,14 @@ function resetScannerUI() {
   if (spinner) hide(spinner);
   processingScan = false;
   isProcessing = false;
-  capturedImageBlob = null;
+
 }
 
 // Camera Management
 function startCamera(facingMode = currentFacingMode) {
   if (isProcessing) return;
   
+  retakePhoto();
   currentFacingMode = facingMode;
   const video = document.getElementById("video");
   const constraints = {
@@ -2433,7 +2473,7 @@ function captureImage() {
     return;
   }
 
-  updateScanStatus("📸 Capturing photo...");
+  cancelLabelScan();
   
   const canvas = document.getElementById("canvas");
   canvas.width = video.videoWidth;
@@ -2442,13 +2482,7 @@ function captureImage() {
   const ctx = canvas.getContext("2d");
   ctx.drawImage(video, 0, 0);
   
-  // Apply image enhancement for better OCR
-  const enhancedCanvas = enhanceImageForOCR(canvas);
-  
-  enhancedCanvas.toBlob((blob) => {
-    capturedImageBlob = blob;
-    showPhotoPreview(enhancedCanvas);
-  }, "image/jpeg", 0.9);
+  showPhotoPreview(canvas);
 }
 
 function showPhotoPreview(canvas) {
@@ -2472,153 +2506,87 @@ function showPhotoPreview(canvas) {
 }
 
 function retakePhoto() {
+  document.getElementById("canvas").width = 0;
+  document.getElementById("fileInput").value = "";
+  cancelLabelScan();
   const video = document.getElementById("video");
   const preview = document.getElementById("photoPreview");
   
+  if (preview.src.startsWith('blob:')) URL.revokeObjectURL(preview.src);
+  preview.removeAttribute('src');
   // Show video, hide preview
   video.style.display = "block";
   preview.style.display = "none";
   
-  // Show capture button, hide retake/process
-  document.getElementById("capturePhoto").style.display = "inline-block";
+  document.getElementById("capturePhoto").style.display = video.srcObject ? "inline-block" : "none";
+  document.getElementById("startCamera").style.display = video.srcObject ? "none" : "inline-block";
   document.getElementById("retakePhoto").style.display = "none";
   document.getElementById("processPhoto").style.display = "none";
   
-  capturedImageBlob = null;
+
 }
 
-function processCapturedImage() {
-  if (capturedImageBlob) {
-    processImage(capturedImageBlob);
+function enhanceImageForOCR(source) {
+  // Bound phone memory, enlarge small print and keep the original preview intact.
+  const canvas = document.createElement('canvas');
+  const longest = Math.max(source.width, source.height);
+  const scale = Math.min(2, Math.max(1600, Math.min(2400, longest)) / longest);
+  const w = canvas.width = Math.max(1, Math.round(source.width * scale));
+  const h = canvas.height = Math.max(1, Math.round(source.height * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = 'white';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(source, 0, 0, w, h);
+  const frame = ctx.getImageData(0, 0, w, h);
+  const pixels = frame.data;
+  const gray = new Uint8ClampedArray(w * h);
+  for (let i = 0; i < gray.length; i++) {
+    const k = 4 * i;
+    gray[i] = .299 * pixels[k] + .587 * pixels[k+1] + .114 * pixels[k+2];
   }
-}
-
-// Image Enhancement for Better OCR
-function enhanceImageForOCR(canvas) {
-  const ctx = canvas.getContext("2d");
-  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const data = imageData.data;
-  
-  // Apply contrast enhancement
-  const contrast = 1.5; // Increase contrast
-  const brightness = 10; // Slight brightness boost
-  
-  for (let i = 0; i < data.length; i += 4) {
-    // Apply contrast and brightness to each color channel
-    data[i] = Math.min(255, Math.max(0, (data[i] - 128) * contrast + 128 + brightness));     // Red
-    data[i + 1] = Math.min(255, Math.max(0, (data[i + 1] - 128) * contrast + 128 + brightness)); // Green
-    data[i + 2] = Math.min(255, Math.max(0, (data[i + 2] - 128) * contrast + 128 + brightness)); // Blue
+  for (let i = 0; i < gray.length; i++) {
+    const center = gray[i];
+    const edge = i < w || i >= gray.length - w || i % w === 0 || i % w === w - 1;
+    const blur = edge ? center : (gray[i-1] + gray[i+1] + gray[i-w] + gray[i+w]) / 4;
+    const value = 128 + 1.25 * (center - 128) + .8 * (center - blur);
+    pixels[4*i] = pixels[4*i+1] = pixels[4*i+2] = value;
   }
-  
-  // Create new canvas with enhanced image
-  const enhancedCanvas = document.createElement("canvas");
-  enhancedCanvas.width = canvas.width;
-  enhancedCanvas.height = canvas.height;
-  const enhancedCtx = enhancedCanvas.getContext("2d");
-  enhancedCtx.putImageData(imageData, 0, 0);
-  
-  return enhancedCanvas;
+  ctx.putImageData(frame, 0, 0);
+  return canvas;
 }
 
 function uploadImage(event) {
-  if (isProcessing) return;
-  
+  cancelLabelScan();
   const file = event.target.files[0];
+  const preview = document.getElementById('photoPreview');
+  if (preview.src.startsWith('blob:')) URL.revokeObjectURL(preview.src);
+  preview.removeAttribute('src');
+  preview.style.display = 'none';
+  document.getElementById('canvas').width = 0;
+  document.getElementById('processPhoto').style.display = 'none';
   if (file) {
     // Validate file type
     if (!file.type.startsWith('image/')) {
+      event.target.value = "";
       showScanUnableToAssess("Please select an image file.");
       return;
     }
     
     // Validate file size (max 10MB)
     if (file.size > 10 * 1024 * 1024) {
+      event.target.value = "";
       showScanUnableToAssess("File too large. Please select an image under 10MB.");
       return;
     }
     
-    // On iOS Safari, ensure there is a visible action to proceed
-    const captureBtn = document.getElementById('processPhoto');
-    if (captureBtn) {
-      captureBtn.style.display = 'inline-block';
-    }
-    // Proceed to process by default
+    preview.src = URL.createObjectURL(file);
+    preview.style.display = 'block';
+    document.getElementById('video').style.display = 'none';
+    document.getElementById('capturePhoto').style.display = 'none';
+    document.getElementById('retakePhoto').style.display = 'inline-block';
+    document.getElementById('processPhoto').style.display = 'inline-block';
     processImage(file);
   }
-}
-
-// Modern Tesseract.js Processing
-function processImage(imageBlob) {
-  if (isProcessing) return;
-  const scanProfile = currentPet;
-  const profileIssue = assessmentIssue(['pending']);
-  if (profileIssue) { showScanUnableToAssess(profileIssue); return; }
-  isProcessing = true;
-  const results = document.getElementById('scanResults');
-  if (results) results.textContent = 'Processing label…';
-  hideError();
-  showProcessingStatus();
-
-  // Configure Tesseract for better food label recognition
-  const tesseractConfig = {
-    logger: m => {
-      console.log("Tesseract:", m);
-      if (m.status === 'recognizing text') {
-        updateProcessingStatus(`Processing... ${Math.round(m.progress * 100)}%`);
-      }
-    },
-    lang: 'eng',
-    oem: 3, // Default OCR Engine Mode
-    psm: 6, // Assume uniform block of text
-    tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789,.-()[]{}:;%' // Common food label characters
-  };
-
-  // Catch synchronous library failures as well as rejected OCR promises.
-  return Promise.resolve().then(() => Tesseract.recognize(imageBlob, 'eng', tesseractConfig))
-    .then(({ data }) => {
-      const text = readableOcrText(data);
-      if (currentPet !== scanProfile) throw new Error("Profile changed. Scan again for the selected profile.");
-      
-      if (!text || text.trim().length < 5) {
-        throw new Error("Could not read enough text from image. Please try a clearer photo.");
-      }
-      
-      // Clean up the text with improved filtering
-      const cleanedText = cleanOCRText(text);
-      
-      if (cleanedText.trim().length < 5) {
-        throw new Error("Text too short after cleaning. Please try a clearer photo.");
-      }
-      
-      const legacyInput = document.getElementById('ingredientInput');
-      if (legacyInput) legacyInput.value = cleanedText;
-      if (scanIngredients(cleanedText) !== false) closeScanModal();
-    })
-    .catch((err) => {
-      showScanUnableToAssess(err.message || 'The label could not be read reliably.');
-    })
-    .finally(() => { isProcessing = false; });
-}
-
-// Text Processing Utilities
-function cleanOCRText(text) {
-  return text
-    // Convert to lowercase for better matching
-    .toLowerCase()
-    // Replace various line breaks and separators with commas
-    .replace(/[\n\r\t]+/g, ', ')
-    // Normalize whitespace
-    .replace(/\s+/g, ' ')
-    // Remove common OCR artifacts and unwanted characters (less aggressive)
-    .replace(/[^\w\s.,()&-]/g, '')
-    // Remove single characters that are likely OCR errors
-    .replace(/\b[a-z]\b/g, '')
-    // Remove multiple commas
-    .replace(/,+/g, ',')
-    // Remove leading/trailing commas and spaces
-    .replace(/^[,.\s]+|[,.\s]+$/g, '')
-    // Final trim
-    .trim();
 }
 
 function showProcessingStatus() {

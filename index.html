@@ -10,7 +10,7 @@
   <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-database-compat.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@2.1.1/dist/tesseract.min.js"></script>
+  <script src="vendor/ocr/tesseract.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
@@ -358,7 +358,7 @@
         <div id="scannerMainContent">
           <video id="video" autoplay muted playsinline style="width: 100%; max-height: 300px; border-radius: 8px; margin-bottom: 10px; object-fit: cover;"></video>
           <canvas id="canvas" style="width: 100%; max-height: 300px; border-radius: 8px; margin-bottom: 10px; display: none; object-fit: cover;"></canvas>
-          <img id="photoPreview" style="width: 100%; max-height: 300px; border-radius: 8px; margin-bottom: 10px; display: none; object-fit: cover;" alt="Preview">
+          <img id="photoPreview" style="width: 100%; max-height: 300px; border-radius: 8px; margin-bottom: 10px; display: none; object-fit: contain;" alt="Preview">
           
           <div class="scanner-buttons" style="margin-bottom: 15px; display: flex; flex-wrap: wrap; gap: 5px; justify-content: center;">
             <button id="startCamera" style="background-color: #28a745; color: white; border: none; border-radius: 4px; padding: 8px 12px; cursor: pointer;">📷 Start Camera</button>
