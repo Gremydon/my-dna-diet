@@ -16,8 +16,13 @@ class ResultReliabilityTests(unittest.TestCase):
           window.Tesseract={recognize:async(image,language,options)=>{
             if(language!=='eng'||typeof options?.logger!=='function')throw new Error('Incorrect OCR API arguments');
             return {data};}};
-          openScanModal();document.getElementById('canvas').width=1;
+          openScanModal();document.getElementById('canvas').width=1;document.getElementById('canvas').height=1;
           await onProcessScanClick();
+          // Simulate the new explicit review for eligible readings only.
+          if (document.querySelector('#labelVerified')) {
+            document.querySelector('#labelVerified').click();
+            document.querySelector('#checkLabel').click();
+          }
         }""", data)
 
     def upload(self, pg, data):
@@ -25,7 +30,12 @@ class ResultReliabilityTests(unittest.TestCase):
           window.Tesseract={recognize:async(image,language,options)=>{
             if(language!=='eng'||typeof options?.logger!=='function')throw new Error('Incorrect OCR API arguments');
             return {data};}};openScanModal();
-          await processImage(new Blob(['synthetic image'],{type:'image/png'}));
+          await processImage(await new Promise(resolve=>document.createElement('canvas').toBlob(resolve)));
+          // Simulate the new explicit review for eligible readings only.
+          if (document.querySelector('#labelVerified')) {
+            document.querySelector('#labelVerified').click();
+            document.querySelector('#checkLabel').click();
+          }
         }""", data)
 
     def assert_unable(self, pg, selector='#scanResults'):
@@ -99,7 +109,7 @@ class ResultReliabilityTests(unittest.TestCase):
                 pg.evaluate("""async synchronous=>{
                   window.Tesseract={recognize:()=>{if(synchronous)throw new Error('synthetic failure');
                     return Promise.reject(new Error('synthetic failure'))}};
-                  openScanModal();document.getElementById('canvas').width=1;await onProcessScanClick();
+                  openScanModal();document.getElementById('canvas').width=1;document.getElementById('canvas').height=1;await onProcessScanClick();
                 }""", synchronous)
                 self.assert_unable(pg)
                 pg.evaluate("processImage(new Blob(['synthetic']))")

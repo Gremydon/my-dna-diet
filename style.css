@@ -335,4 +335,32 @@ body {
   .chart-container {
     grid-template-columns: repeat(2, 1fr);
   }
-} 
+}
+.label-review {
+  text-align: left;
+  color: #30253e;
+  background: white;
+  line-height: 1.4;
+  font-size: 16px;
+}
+.label-review textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px;
+  font: inherit;
+  border: 1px solid #79648b;
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+.label-review input[type=checkbox] { width: 20px; height: 20px; vertical-align: middle; }
+.label-review [role=alert] { color: #963618; }
+.label-review button {
+  width: 100%;
+  min-height: 48px;
+  background: #4b0082;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  font: inherit;
+}
+.label-review button:disabled { background: #655d70; opacity: .75; }
