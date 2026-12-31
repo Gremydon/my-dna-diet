@@ -358,7 +358,16 @@
         <div id="scannerMainContent">
           <video id="video" autoplay muted playsinline style="width: 100%; max-height: 300px; border-radius: 8px; margin-bottom: 10px; object-fit: cover;"></video>
           <canvas id="canvas" style="width: 100%; max-height: 300px; border-radius: 8px; margin-bottom: 10px; display: none; object-fit: cover;"></canvas>
-          <img id="photoPreview" style="width: 100%; max-height: 300px; border-radius: 8px; margin-bottom: 10px; display: none; object-fit: contain;" alt="Preview">
+          <p>For shiny cans, use indirect light and rotate the can to center small print. Check the edges for missing words.</p>
+          <div id="panelPreview">
+            <img id="photoPreview" style="display:none" alt="Label preview" draggable="false">
+            <div id="panelBox" hidden></div>
+          </div>
+          <div id="panelTools" hidden>
+            <button type="button" id="cropPanel">Crop ingredients</button>
+            <button type="button" id="resetPanel">Use full photo</button>
+            <p id="panelHelp" role="status"></p>
+          </div>
           
           <div class="scanner-buttons" style="margin-bottom: 15px; display: flex; flex-wrap: wrap; gap: 5px; justify-content: center;">
             <button id="startCamera" style="background-color: #28a745; color: white; border: none; border-radius: 4px; padding: 8px 12px; cursor: pointer;">📷 Start Camera</button>
