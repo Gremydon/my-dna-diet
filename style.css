@@ -364,3 +364,11 @@ body {
   font: inherit;
 }
 .label-review button:disabled { background: #655d70; opacity: .75; }
+
+#panelPreview { position:relative; width:fit-content; max-width:100%; margin:auto; }
+#photoPreview { max-width:100%; max-height:45vh; }
+#panelBox { position:absolute; box-sizing:border-box; border:3px solid #00ffbd; outline:1px solid black; pointer-events:none; }
+#panelTools button { min-height:44px; margin:5px; }
+.label-review button { margin-top:8px; }
+.label-review #partialLabel { background:#814400; }
+#partialResult:not(:empty) { padding:12px; background:#fff3cd; color:#593900; margin-top:10px; }
