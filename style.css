@@ -372,3 +372,52 @@ body {
 .label-review button { margin-top:8px; }
 .label-review #partialLabel { background:#814400; }
 #partialResult:not(:empty) { padding:12px; background:#fff3cd; color:#593900; margin-top:10px; }
+
+.scan-summary { color: #30253e; line-height: 1.45; overflow-wrap: anywhere; scroll-margin-top: 12px; }
+.scan-conflict {
+  color: #981313;
+  background: #ffe4e4;
+  border: 2px solid #c42828;
+  border-radius: 10px;
+  padding: 14px;
+  margin-bottom: 10px;
+  font-size: 18px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.scan-done, .scan-tools > summary {
+  cursor: pointer;
+  padding: 12px;
+  font-size: 16px;
+  color: #4b0082;
+}
+.scan-done {
+  width: 100%;
+  border-radius: 8px;
+  margin-top: 12px;
+  border: none;
+  color: white;
+  background: #4b0082;
+}
+.scan-next { display: flex; gap: 8px; margin-top: 12px; }
+.scan-next button { flex: 1; width: auto; margin: 0; min-height: 48px; }
+.scan-again {
+  background: white;
+  color: #4b0082;
+  border: 1px solid #4b0082;
+  border-radius: 8px;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+/* Put progress and results ahead of the camera controls on small screens. */
+#scannerMainContent:has(#scanProgress, .scan-summary) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+#scannerMainContent:has(#scanProgress, .scan-summary) > #scanStatus {
+  grid-row: 1;
+  min-width: 0;
+}
+#scannerMainContent:has(.scan-summary) > p { display: none; }
+#scanProgress { font-weight: 600; color: #4b0082; padding: 10px; }

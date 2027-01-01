@@ -24,6 +24,7 @@ class ScannerReview(unittest.TestCase):
           }};
           await onProcessScanClick();
         }""", confidence)
+        pg.locator('.scan-tools > summary').click()
         return pg
 
     def test_real_local_reader(self):
@@ -41,18 +42,18 @@ class ScannerReview(unittest.TestCase):
         self.assertIn('milk', pg.locator('#labelDraft').input_value().lower(),
                       pg.locator('#scanStatus').inner_text())
         self.assertTrue(pg.locator('#checkLabel').is_disabled())
-        self.assertNotIn('Found', pg.locator('#scanResults').inner_text())
+        self.assertIn('milk', pg.locator('#scanStatus .scan-conflict').inner_text())
 
     def test_edit_resets_confirmation_and_checks_corrected_text(self):
         pg = self.draft()
         self.assertEqual(pg.evaluate('enhancedWidth'), 800)
-        self.assertEqual(pg.locator('#scanResults').inner_text(), '')
+        self.assertIn('No listed conflicts', pg.locator('#scanResults').inner_text())
         pg.locator('#labelVerified').check()
         pg.locator('#labelDraft').fill('milk, salt')
         self.assertTrue(pg.locator('#checkLabel').is_disabled())
         pg.locator('#labelVerified').check()
         pg.locator('#checkLabel').click()
-        self.assertIn('Found 1 intolerance', pg.locator('#scanResults').inner_text())
+        self.assertIn('Found 1 intolerance', pg.locator('#partialResult').inner_text())
 
     def test_uncertain_text_requires_correction(self):
         pg = self.draft(12)
@@ -80,11 +81,12 @@ class ScannerReview(unittest.TestCase):
           openScanModal();Object.assign(document.querySelector('#canvas'),{width:20,height:20});
           window.Tesseract=undefined;await onProcessScanClick();
         }""")
+        pg.locator('.scan-tools > summary').click()
         self.assertIn('reader failed', pg.locator('#scanStatus').inner_text())
         pg.locator('#labelDraft').fill('milk')
         pg.locator('#labelVerified').check()
         pg.locator('#checkLabel').click()
-        self.assertIn('Found 1 intolerance', pg.locator('#scanResults').inner_text())
+        self.assertIn('Found 1 intolerance', pg.locator('#partialResult').inner_text())
 
     def test_retake_discards_pending_response(self):
         pg = self.seeded()
@@ -117,11 +119,11 @@ class ScannerReview(unittest.TestCase):
           picker.files=transfer.files;
           picker.dispatchEvent(new Event('change'));
         }""")
-        pg.locator('#labelDraft').wait_for(timeout=5000)
+        pg.locator('.scan-done').wait_for(timeout=5000)
         self.assertTrue(pg.locator('#photoPreview').is_visible())
         pg.locator('#processPhoto').click()
-        pg.locator('#labelDraft').wait_for(timeout=5000)
-        self.assertEqual(pg.evaluate('readerWidths'), [600, 600])
+        pg.locator('.scan-done').wait_for(timeout=5000)
+        self.assertEqual(pg.evaluate('readerWidths'), [300, 600, 300, 600])
         pg.locator('#retakePhoto').click()
         self.assertEqual(pg.locator('#labelDraft').count(), 0)
         self.assertFalse(pg.locator('#photoPreview').is_visible())
@@ -174,6 +176,7 @@ class ScannerReview(unittest.TestCase):
         for f in [.25, .75]:
             photo.click(position={'x':rect['width']*f, 'y':rect['height']*f})
         pg.locator('#processPhoto').click()
+        pg.locator('.scan-tools > summary').click()
         self.assertEqual(pg.locator('#labelDraft').input_value(), 'milk, salt')
         raw, enhanced = pg.evaluate('widths')
         self.assertAlmostEqual(raw, 400, delta=5)

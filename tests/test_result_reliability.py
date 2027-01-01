@@ -18,11 +18,6 @@ class ResultReliabilityTests(unittest.TestCase):
             return {data};}};
           openScanModal();document.getElementById('canvas').width=1;document.getElementById('canvas').height=1;
           await onProcessScanClick();
-          // Simulate the new explicit review for eligible readings only.
-          if (document.querySelector('#labelVerified')) {
-            document.querySelector('#labelVerified').click();
-            document.querySelector('#checkLabel').click();
-          }
         }""", data)
 
     def upload(self, pg, data):
@@ -31,11 +26,6 @@ class ResultReliabilityTests(unittest.TestCase):
             if(language!=='eng'||typeof options?.logger!=='function')throw new Error('Incorrect OCR API arguments');
             return {data};}};openScanModal();
           await processImage(await new Promise(resolve=>document.createElement('canvas').toBlob(resolve)));
-          // Simulate the new explicit review for eligible readings only.
-          if (document.querySelector('#labelVerified')) {
-            document.querySelector('#labelVerified').click();
-            document.querySelector('#checkLabel').click();
-          }
         }""", data)
 
     def assert_unable(self, pg, selector='#scanResults'):

@@ -850,7 +850,7 @@ function onProcessScanClick(event) {
   return processImage(canvas.width ? canvas : document.getElementById('fileInput').files[0]);
 }
 
-async function ocrExtract(source, generation) {
+async function ocrExtract(source, generation, onFirst) {
   let bitmap;
   let original, enhanced;
   try {
@@ -866,31 +866,32 @@ async function ocrExtract(source, generation) {
   const base = new URL('vendor/ocr/', document.baseURI).href;
   let timer;
   try {
-    const timeout = new Promise((_, reject) => {
-      timer = setTimeout(reject, 60000);
-    });
-    let pass;
     const read = async (image, name) => {
-      pass = name;
+      clearTimeout(timer);
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(reject, 30000);
+      });
+      const progress = document.getElementById('scanProgress');
+      progress.dataset.pass = name;
+      progress.textContent = 'Reading ' + name + '…';
       const result = await Promise.race([Tesseract.recognize(image, 'eng', {
           workerPath: base + 'worker.min.js',
           workerBlobURL: false,
           corePath: base + 'tesseract-core-lstm.wasm.js',
           langPath: base.slice(0, -1),
           logger(message) {
-            if (generation === scanGeneration && isProcessing && message.status === 'recognizing text') {
-              document.getElementById('scanStatus').textContent =
-                'Reading ' + pass + '… ' + Math.round(message.progress * 100) + '%';
+            if (generation === scanGeneration && progress.dataset.pass === name && isProcessing && message.status === 'recognizing text') {
+              progress.textContent =
+                'Reading ' + name + '… ' + Math.round(message.progress * 100) + '%';
             }
           }
         }), timeout]);
       if (typeof result?.data?.text !== 'string') throw new Error();
       return {text: result.data.text, confidence: result.data.confidence, name};
     };
-    // A flat frame has no detail for a second pass to recover.
-    if (enhanced.flat) return await read(enhanced, 'enhanced');
     const raw = await read(original, 'original').catch(() => null);
     if (generation !== scanGeneration) return;
+    if (raw) onFirst(raw);
     const filtered = await read(enhanced, 'enhanced').catch(() => null);
     if (!raw && !filtered) throw new Error();
     if (!raw || !filtered) return raw || filtered;
@@ -910,27 +911,88 @@ function readingScore({text, confidence}) {
   return score - Math.min(30, fragments.length * 5);
 }
 
+function readingProblem(readings, cropped) {
+  if (!readings.length) return 'No readable text.';
+  if (readings.length < 2) return 'Only one reading was available.';
+  for (const reading of readings) {
+    const text = reading.text.trim();
+    const parts = parseIngredients(text);
+    if (!parts.length || !parts.every(hasAssessmentText)) return 'Some ingredients could not be read.';
+    if (!Number.isFinite(reading.confidence) || reading.confidence > 100 ||
+        readingScore(reading) < MIN_OCR_CONFIDENCE) return 'Low confidence in the text.';
+    if (parts.length > 50) return 'Long label. Some entries may be incomplete.';
+    if (/\b(nutrition facts|serving size|calories|daily value)\b/i.test(text))
+      return 'Nutrition information detected. Try cropping to the ingredients.';
+    if (/\b[a-z]\b.*\b[a-z]\b|[?]/iu.test(text))
+      return 'Some words appear incomplete.';
+    if (/�|\.{3}|…|[,;:(\-]$|\b(and|or|contains|may contain)$/i.test(text) ||
+        (text.match(/\(/g) || []).length !== (text.match(/\)/g) || []).length)
+      return 'The text may be cut off.';
+  }
+  const normalize = item => item.text.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (normalize(readings[0]) !== normalize(readings[1])) return 'The two readings differ.';
+  return cropped ? 'Only the selected area was checked.' : '';
+}
+
+function labelConflicts(readings) {
+  const parts = readings.flatMap(item => parseIngredients(item.text)).filter(hasAssessmentText);
+  // Search every readable entry, including those beyond the complete-list limit.
+  return getActiveIntoleranceStringsForMatching().filter(item =>
+    parts.some(part => ingredientTokenMatchesIntolerances(part, [item])));
+}
+
+function conflictAlert(hits) {
+  const alert = document.createElement('div');
+  alert.className = 'scan-conflict';
+  alert.setAttribute('role', 'alert');
+  alert.textContent = 'Possible conflicts: ' + hits.join(', ') +
+    '. Found ' + hits.length + ' intolerance match' + (hits.length === 1 ? '' : 'es') + '.';
+  return alert;
+}
+
+function scanSummary(readings, problem) {
+  const summary = document.createElement('div');
+  summary.className = 'scan-summary';
+  const hits = labelConflicts(readings);
+  if (problem) {
+    renderUnableToAssess(summary, problem, 'Additional conflicts may have been missed. Check the package and allergen warnings.');
+    summary.querySelector('h4').textContent = hits.length ? 'Incomplete scan' : 'Unable to assess the full label';
+  } else {
+    summary.textContent = (hits.length ? '' : 'No listed conflicts detected in the text analyzed. ') +
+      'This does not confirm the food is safe. Check the package and allergen warnings.';
+  }
+  if (hits.length) summary.prepend(conflictAlert(hits));
+  return summary;
+}
+
 async function processImage(source) {
   if (isProcessing) return;
   cancelLabelScan();
   const generation = scanGeneration;
   const profile = currentPet;
   const issue = assessmentIssue(['pending']);
-  if (issue || !source) return showScanUnableToAssess(issue || 'No image available. Retake or choose a file.');
   const results = document.getElementById('scanResults');
   const status = document.getElementById('scanStatus');
+  if (issue || !source) {
+    showScanUnableToAssess(issue || 'No image available. Retake or choose a file.');
+    status.scrollIntoView({block:'nearest'});
+    return;
+  }
   results.dataset.pending = 'true';
-  results.textContent = status.textContent = 'Reading label…';
+  results.textContent = 'Reading label…';
+  status.innerHTML = '<div id="scanProgress" role="status">Reading label…</div>';
+  status.scrollIntoView({block:'nearest'});
   isProcessing = processingScan = true;
   let data, problem;
   try {
-    data = await ocrExtract(source, generation);
-    if (!hasAssessmentText(data.text)) {
-      problem = 'No readable words found. Fill the frame with the ingredients and avoid glare.';
-    } else if (!Number.isFinite(data.confidence) || data.confidence < MIN_OCR_CONFIDENCE ||
-               data.confidence > 100 || !parseIngredients(data.text).length) {
-      problem = 'Uncertain reading. Verify the label before a complete check.';
-    }
+    data = await ocrExtract(source, generation, first => {
+      if (generation !== scanGeneration || profile !== currentPet || assessmentIssue(['pending'])) return;
+      const hits = labelConflicts([first]);
+      if (hits.length) {
+        status.prepend(conflictAlert(hits));
+        status.scrollIntoView({block:'nearest'});
+      }
+    });
   } catch (error) {
     problem = error.message;
   } finally {
@@ -939,21 +1001,41 @@ async function processImage(source) {
   if (generation !== scanGeneration) return;
   delete results.dataset.pending;
   if (profile !== currentPet) return showScanUnableToAssess('Profile changed. Scan again.');
-  if (problem) {
-    renderUnableToAssess(results, problem, 'Review the package before checking for conflicts.');
-    appendScanResultsActions(results);
-  } else {
-    results.replaceChildren();
-  }
+  const invalid = assessmentIssue(['pending']);
+  if (invalid) return showScanUnableToAssess(invalid);
+  const readings = data?.alternatives || (data ? [data] : []);
+  problem ||= readingProblem(readings, panelCrop);
+  const summary = scanSummary(readings, problem);
+  stopCamera();
+  results.replaceChildren(summary.cloneNode(true));
+  appendScanResultsActions(results);
   reviewLabel(data, problem, generation, profile);
+  const done = document.createElement('button');
+  done.type = 'button';
+  done.className = 'scan-done';
+  done.textContent = 'Done';
+  done.onclick = () => { closeScanModal(); scrollToId('scanResults'); };
+  const again = document.createElement('button');
+  again.type = 'button';
+  again.className = 'scan-again';
+  again.textContent = 'Scan another label';
+  again.onclick = () => {
+    startAnotherLabelScan();
+    startCamera(currentFacingMode);
+  };
+  const actions = document.createElement('div');
+  actions.className = 'scan-next';
+  actions.append(done, again);
+  status.prepend(summary, actions);
+  summary.scrollIntoView({block:'start'});
 }
 
 function reviewLabel(data, problem, generation, profile) {
   const draft = data?.text || '';
   const status = document.getElementById('scanStatus');
   status.innerHTML = `
+    <details class="scan-tools"><summary>Compare or correct ingredients</summary>
     <div class="label-review">
-      <div class="label-notice"></div>
       <label for="labelDraft"><strong>Review ingredients</strong></label>
       <p>Compare with the package. Include sub-ingredients and allergen warnings. Remove nutrition facts.</p>
       <details hidden><summary>Compare readings</summary></details>
@@ -963,20 +1045,18 @@ function reviewLabel(data, problem, generation, profile) {
       <button type="button" id="checkLabel" disabled>Check complete list</button>
       <button type="button" id="partialLabel">Check readable words only</button>
       <div id="partialResult" aria-live="polite"></div>
-    </div>`;
-  if (problem) renderUnableToAssess(status.querySelector('.label-notice'), problem,
-    'Use Check readable words only for a partial check.');
+    </div></details>`;
   const field = status.querySelector('textarea');
   const verified = status.querySelector('input');
   const submit = status.querySelector('#checkLabel');
   const partial = status.querySelector('#partialLabel');
   const result = status.querySelector('#partialResult');
-  const compare = status.querySelector('details');
+  const compare = status.querySelector('.label-review details');
   const readings = data?.alternatives || [];
-  if (readings.some(item => item.text.trim() !== draft.trim())) {
+  if (readings.length > 1) {
     compare.hidden = false;
     compare.querySelector('summary').textContent =
-      'Readings differ. Compare before editing (using ' + data.name + ').';
+      'Compare readings (using ' + data.name + ').';
     for (const item of readings) {
       const text = document.createElement('p');
       text.textContent = item.text;
@@ -1004,7 +1084,7 @@ function reviewLabel(data, problem, generation, profile) {
     let issue = blocked;
     if (!issue && readable.length !== ingredients.length) issue = 'Correct entries with no letters.';
     if (!issue && ((problem && text === draft.trim()) || uncertain))
-      issue = 'Low confidence. Correct the text or check readable words only.';
+      issue = 'Uncertain scan. Correct the text or check readable words only.';
     if (!issue && ingredients.length > 50) issue = 'Over 50 entries. Check readable words only or review in sections.';
     if (!issue && /\b(?:nutrition facts|serving size|calories|daily value)\b/i.test(text))
       issue = 'Remove nutrition facts or crop to the ingredient panel.';
@@ -1014,13 +1094,12 @@ function reviewLabel(data, problem, generation, profile) {
     return ingredients;
   }
   partial.onclick = () => {
-    const words = validate().filter(hasAssessmentText);
+    validate();
     if (partial.disabled) return;
-    const list = getActiveIntoleranceStringsForMatching();
-    const hits = list.filter(item => words.some(word => word.includes(item)));
+    const hits = labelConflicts([{text: field.value}]);
     result.textContent = 'Incomplete scan. Additional conflicts may have been missed. ' +
-      (hits.length ? 'Possible conflicts: ' + hits.join(', ') + '. ' : 'Cannot rule out conflicts. ') +
-      'Check the full label and warnings before eating.';
+      (hits.length ? '' : 'Cannot rule out conflicts. ') + 'Check the full label and warnings before eating.';
+    if (hits.length) result.prepend(conflictAlert(hits));
     result.scrollIntoView({block:'nearest'});
   };
   field.oninput = () => {
@@ -1031,15 +1110,12 @@ function reviewLabel(data, problem, generation, profile) {
   validate();
   verified.onchange = validate;
   submit.onclick = () => {
-    const ingredients = validate();
+    validate();
     if (submit.disabled || generation !== scanGeneration) return;
-    const list = getActiveIntoleranceStringsForMatching();
-    const matches = ingredients.filter(item => ingredientTokenMatchesIntolerances(item, list));
-    renderScanResults({ ingredients, matches, rawText: field.value });
-    closeScanModal();
-    scrollToId('scanResults');
+    // Keep automated warnings visible even when an edit removes a detected conflict.
+    result.replaceChildren(scanSummary([{text:field.value}], problem));
+    result.scrollIntoView({block:'nearest'});
   };
-  status.scrollIntoView({ block: 'nearest' });
 }
 
 function parseIngredients(text) {
@@ -2498,7 +2574,10 @@ function setupScannerEventListeners() {
     startCamera(currentFacingMode); // Pass the new facing mode
   });
   document.getElementById("capturePhoto").addEventListener("click", captureImage);
-  document.getElementById("retakePhoto").addEventListener("click", retakePhoto);
+  document.getElementById("retakePhoto").addEventListener("click", () => {
+    if (!videoStream && document.getElementById('canvas').width) startCamera();
+    else retakePhoto();
+  });
   document.getElementById("processPhoto").addEventListener("click", onProcessScanClick);
   document.getElementById("fileInput").addEventListener("change", uploadImage);
   document.getElementById("closeScanner").addEventListener("click", closeScanModal);
@@ -2537,10 +2616,12 @@ function resetScannerUI() {
 }
 
 // Camera Management
-function startCamera(facingMode = currentFacingMode) {
+async function startCamera(facingMode = currentFacingMode) {
   if (isProcessing) return;
   
+  stopCamera();
   retakePhoto();
+  const generation = scanGeneration;
   currentFacingMode = facingMode;
   const video = document.getElementById("video");
   const constraints = {
@@ -2551,27 +2632,25 @@ function startCamera(facingMode = currentFacingMode) {
     }
   };
 
-  // Try exact camera first, fallback to any camera
-  navigator.mediaDevices.getUserMedia(constraints)
-    .then(function(stream) {
-      videoStream = stream;
-      video.srcObject = stream;
-      showCameraControls();
-    })
-    .catch(function(err) {
-      console.log("Exact camera failed, trying fallback:", err);
-      // Fallback to any available camera
-      navigator.mediaDevices.getUserMedia({ video: true })
-        .then(function(stream) {
-          videoStream = stream;
-          video.srcObject = stream;
-          showCameraControls();
-        })
-        .catch(function(err) {
-          console.error("Camera access error:", err);
-          showError("Camera access denied. Please use file upload instead.");
-        });
-    });
+  try {
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (error) {
+      if (generation !== scanGeneration || error.name === 'NotAllowedError') throw error;
+      stream = await navigator.mediaDevices.getUserMedia({video:true});
+    }
+    // A permission prompt can outlive the scanner or the selected image.
+    if (generation !== scanGeneration) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    videoStream = stream;
+    video.srcObject = stream;
+    showCameraControls();
+  } catch {
+    if (generation === scanGeneration) showError('Camera unavailable. Please use file upload instead.');
+  }
 }
 
 function showCameraControls() {
@@ -2693,7 +2772,6 @@ function enhanceImageForOCR(source) {
     const value = 128 + 1.25 * (center - 128) + .8 * (center - blur);
     pixels[4*i] = pixels[4*i+1] = pixels[4*i+2] = value;
   }
-  canvas.flat = gray.every(value => value === gray[0]);
   ctx.putImageData(frame, 0, 0);
   return canvas;
 }
